@@ -175,7 +175,7 @@ def halftone_circles(img_path, x0, y0, w, h, cols=150):
         # Strict threshold + erosion (a dot needs solid neighbours) kills
         # the pale city-glow fringe above her shoulder without touching
         # the solid character. Largest component only, as before.
-        solid = [[apx[c, r] >= 205 for c in range(cols)] for r in range(rows)]
+        solid = [[apx[c, r] >= 180 for c in range(cols)] for r in range(rows)]
         eroded = [[False] * cols for _ in range(rows)]
         for r in range(rows):
             for c in range(cols):
@@ -184,9 +184,9 @@ def halftone_circles(img_path, x0, y0, w, h, cols=150):
                 n = sum(1 for dr in (-1, 0, 1) for dc in (-1, 0, 1)
                         if 0 <= r + dr < rows and 0 <= c + dc < cols
                         and solid[r + dr][c + dc])
-                eroded[r][c] = n >= 6
+                eroded[r][c] = n >= 5
         seen = [[False] * cols for _ in range(rows)]
-        best = []
+        comps = []
         for r0 in range(rows):
             for c0 in range(cols):
                 if seen[r0][c0] or not eroded[r0][c0]:
@@ -202,11 +202,15 @@ def halftone_circles(img_path, x0, y0, w, h, cols=150):
                                 and eroded[nr][nc]:
                             seen[nr][nc] = True
                             stack.append((nr, nc))
-                if len(comp) > len(best):
-                    best = comp
+                comps.append(comp)
+        # Keep every substantial component (shoe/sleeve can disconnect
+        # from the torso under erosion); drop only tiny bg fragments.
+        biggest = max((len(c) for c in comps), default=0)
         keep = [[False] * cols for _ in range(rows)]
-        for r, c in best:
-            keep[r][c] = True
+        for comp in comps:
+            if len(comp) >= max(15, biggest * 0.003):
+                for r, c in comp:
+                    keep[r][c] = True
     # contain-fit inside panel with breathing room
     cell = min(w / cols, h / rows)
     ox = x0 + (w - cell * cols) / 2
