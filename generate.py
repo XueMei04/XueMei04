@@ -137,45 +137,59 @@ def uptime(created):
     return ", ".join(parts)
 
 
-def halftone_circles(img_path, x0, y0, w, h, cols=88):
-    from PIL import Image, ImageEnhance
+def halftone_circles(img_path, x0, y0, w, h, cols=150):
+    """Full character, head to shoes, nothing cropped.
+
+    Segment the whole figure from the full original image, crop to the
+    alpha bounding box (background only, never the character), then fit
+    that box *inside* the panel with padding (contain, not cover).
+    """
+    from PIL import Image, ImageEnhance, ImageFilter
     img = Image.open(img_path).convert("RGB")
-    # center-crop to panel aspect, biased up so the face stays in frame
-    target = w / h
-    iw, ih = img.size
-    if iw / ih > target:
-        nw = int(ih * target)
-        left = (iw - nw) // 2
-        img = img.crop((left, 0, left + nw, ih))
-    else:
-        nh = int(iw / target)
-        top = max(0, int((ih - nh) * 0.15))
-        img = img.crop((0, top, iw, top + nh))
-    rows = int(cols * h / w)
-    # Segment the character so only she is dotted, on the clean card
-    # background (no vending machine / city backdrop). isnet-anime is
-    # built for anime characters; fall back to keeping everything only
-    # if segmentation is unavailable, and say so in the log.
     alpha = None
     try:
         from rembg import new_session, remove
         cutout = remove(img, session=new_session("isnet-anime"))
-        alpha = cutout.split()[-1].resize((cols, rows), Image.LANCZOS)
-        print("background removed with rembg isnet-anime")
+        alpha = cutout.split()[-1]
+        print("background removed with rembg isnet-anime (full figure)")
     except Exception as e:
         print(f"rembg unavailable ({e}); halftone keeps background", file=sys.stderr)
+    if alpha is not None:
+        bbox = alpha.point(lambda a: 255 if a >= 150 else 0).getbbox()
+        if bbox:
+            pad = int(0.02 * max(img.size))
+            bbox = (max(0, bbox[0] - pad), max(0, bbox[1] - pad),
+                    min(img.size[0], bbox[2] + pad), min(img.size[1], bbox[3] + pad))
+            img, alpha = img.crop(bbox), alpha.crop(bbox)
+            print(f"character bbox {bbox} of full image; figure kept whole")
+    rows = max(1, round(cols * img.size[1] / img.size[0]))
     small = img.resize((cols, rows), Image.LANCZOS)
-    small = ImageEnhance.Color(small).enhance(1.25)
+    small = ImageEnhance.Color(small).enhance(1.35)
+    small = ImageEnhance.Contrast(small).enhance(1.08)
+    small = small.filter(ImageFilter.UnsharpMask(radius=2, percent=80))
     px = small.load()
-    apx = alpha.load() if alpha is not None else None
+    a_small = alpha.resize((cols, rows), Image.LANCZOS) if alpha is not None else None
+    apx = a_small.load() if a_small is not None else None
+    keep = [[True] * cols for _ in range(rows)]
     if apx is not None:
-        # Keep only the largest connected foreground component so isolated
-        # background fragments (city lights, vending machine edges) vanish.
+        # Strict threshold + erosion (a dot needs solid neighbours) kills
+        # the pale city-glow fringe above her shoulder without touching
+        # the solid character. Largest component only, as before.
+        solid = [[apx[c, r] >= 205 for c in range(cols)] for r in range(rows)]
+        eroded = [[False] * cols for _ in range(rows)]
+        for r in range(rows):
+            for c in range(cols):
+                if not solid[r][c]:
+                    continue
+                n = sum(1 for dr in (-1, 0, 1) for dc in (-1, 0, 1)
+                        if 0 <= r + dr < rows and 0 <= c + dc < cols
+                        and solid[r + dr][c + dc])
+                eroded[r][c] = n >= 6
         seen = [[False] * cols for _ in range(rows)]
         best = []
         for r0 in range(rows):
             for c0 in range(cols):
-                if seen[r0][c0] or apx[c0, r0] < 150:
+                if seen[r0][c0] or not eroded[r0][c0]:
                     continue
                 stack, comp = [(r0, c0)], []
                 seen[r0][c0] = True
@@ -185,44 +199,45 @@ def halftone_circles(img_path, x0, y0, w, h, cols=88):
                     for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                         nr, nc = r + dr, c + dc
                         if 0 <= nr < rows and 0 <= nc < cols and not seen[nr][nc] \
-                                and apx[nc, nr] >= 150:
+                                and eroded[nr][nc]:
                             seen[nr][nc] = True
                             stack.append((nr, nc))
                 if len(comp) > len(best):
                     best = comp
-        keep = set(best)
-        for r in range(rows):
-            for c in range(cols):
-                if (r, c) not in keep:
-                    alpha.putpixel((c, r), 0)
-        apx = alpha.load()
-    cell = w / cols
+        keep = [[False] * cols for _ in range(rows)]
+        for r, c in best:
+            keep[r][c] = True
+    # contain-fit inside panel with breathing room
+    cell = min(w / cols, h / rows)
+    ox = x0 + (w - cell * cols) / 2
+    oy = y0 + (h - cell * rows) / 2
     out = []
     for r in range(rows):
         for c in range(cols):
-            a = apx[c, r] if apx is not None else 255
-            if a < 150:  # background: no dot, card background shows through
+            if not keep[r][c]:
                 continue
             red, green, blue = px[c, r]
             bright = (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0
-            if bright > 0.985:
+            if bright > 0.99:
                 continue
-            radius = (cell * 0.52 * (1.0 - bright ** 1.6) + 0.35) * (0.35 + 0.65 * a / 255.0)
-            cx, cy = x0 + (c + 0.5) * cell, y0 + (r + 0.5) * (h / rows)
+            radius = cell * 0.52 * (1.0 - bright ** 1.5) + 0.30
+            cx, cy = ox + (c + 0.5) * cell, oy + (r + 0.5) * cell
             out.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{radius:.2f}" '
                        f'fill="rgb({red},{green},{blue})"/>')
+    print(f"halftone: {cols}x{rows} grid, {len(out)} dots, cell {cell:.2f}px")
     return "\n".join(out)
 
 
 def render_card(stats):
-    W, H = 1150, 764
+    W, H = 1080, 700
     lines = [
         ("OS", "Android · ColorOS"),
         ("Host", f"github.com/{LOGIN}"),
         ("Uptime", stats["uptime"]),
         ("Shell", "Rust · Kotlin"),
         ("Languages", stats["languages"]),
-        ("Focus", "Shenime · Android · Security research"),
+        ("Focus", "Shenime · Android"),
+        ("", "Security research"),
         ("Contact", "pradaxca@pradaxca.cyou"),
         ("", ""),
         ("Repos", f"{stats['original']} original · {stats['public']} public"),
@@ -234,16 +249,16 @@ def render_card(stats):
         ("Mood", "(・ω・) building things"),
     ]
     text = []
-    tx, label_w, y = 510, 150, 150
+    tx, label_w, y = 496, 138, 140
     text.append(f'<text x="{tx}" y="{y - 38}" class="title">{LOGIN}</text>'
                 f'<text x="{tx + 132}" y="{y - 38}" class="at">@github</text>'
                 f'<text x="{tx + 232}" y="{y - 38}" class="spark">✦</text>')
     text.append(f'<text x="{tx}" y="{y - 14}" class="dim">-----------</text>')
     for label, value in lines:
-        if label:
+        if label or value:
             text.append(f'<text x="{tx}" y="{y}" class="label">{escape(label)}</text>'
                         f'<text x="{tx + label_w}" y="{y}" class="value">{escape(value)}</text>')
-        y += 34
+        y += 31
     swatches = ["#f6a8c9", "#ee8fb8", "#e56aa4", "#d94f92",
                 "#c93a7e", "#a83a72", "#7c3aed", "#5b21b6"]
     sx = tx
@@ -251,8 +266,8 @@ def render_card(stats):
         text.append(f'<rect x="{sx}" y="{y + 6}" width="44" height="20" rx="6" fill="{color}"/>')
         sx += 52
     text.append(f'<text x="{tx}" y="{y + 62}" class="prompt">{LOGIN}@github:~$</text>')
-    circles = halftone_circles(os.path.join(ROOT, "assets", "hero-crop.jpg"),
-                               52, 96, 398, 596)
+    circles = halftone_circles(os.path.join(ROOT, "assets", "hero-full.jpg"),
+                               36, 88, 424, 552)
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">
 <style>
   .win {{ fill: #fff8fb; stroke: #f0d7e4; }}
@@ -344,7 +359,7 @@ def main():
         except Exception as e:
             print(f"languages for {repo['full_name']} failed: {e}", file=sys.stderr)
     total_bytes = sum(lang_bytes.values()) or 1
-    top = sorted(lang_bytes.items(), key=lambda kv: -kv[1])[:4]
+    top = sorted(lang_bytes.items(), key=lambda kv: -kv[1])[:3]
     languages = " · ".join(f"{name} {n * 100 // total_bytes}%" for name, n in top) or "—"
 
     days = fetch_contributions_graphql() or fetch_contributions_html()
