@@ -175,7 +175,7 @@ def halftone_circles(img_path, x0, y0, w, h, cols=88):
         best = []
         for r0 in range(rows):
             for c0 in range(cols):
-                if seen[r0][c0] or apx[c0, r0] < 90:
+                if seen[r0][c0] or apx[c0, r0] < 150:
                     continue
                 stack, comp = [(r0, c0)], []
                 seen[r0][c0] = True
@@ -185,7 +185,7 @@ def halftone_circles(img_path, x0, y0, w, h, cols=88):
                     for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                         nr, nc = r + dr, c + dc
                         if 0 <= nr < rows and 0 <= nc < cols and not seen[nr][nc] \
-                                and apx[nc, nr] >= 90:
+                                and apx[nc, nr] >= 150:
                             seen[nr][nc] = True
                             stack.append((nr, nc))
                 if len(comp) > len(best):
@@ -201,7 +201,7 @@ def halftone_circles(img_path, x0, y0, w, h, cols=88):
     for r in range(rows):
         for c in range(cols):
             a = apx[c, r] if apx is not None else 255
-            if a < 90:  # background: no dot, card background shows through
+            if a < 150:  # background: no dot, card background shows through
                 continue
             red, green, blue = px[c, r]
             bright = (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0
@@ -252,7 +252,7 @@ def render_card(stats):
         sx += 52
     text.append(f'<text x="{tx}" y="{y + 62}" class="prompt">{LOGIN}@github:~$</text>')
     circles = halftone_circles(os.path.join(ROOT, "assets", "hero-crop.jpg"),
-                               36, 84, 430, 620)
+                               52, 96, 398, 596)
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">
 <style>
   .win {{ fill: #fff8fb; stroke: #f0d7e4; }}
