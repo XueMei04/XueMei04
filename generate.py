@@ -168,6 +168,34 @@ def halftone_circles(img_path, x0, y0, w, h, cols=88):
     small = ImageEnhance.Color(small).enhance(1.25)
     px = small.load()
     apx = alpha.load() if alpha is not None else None
+    if apx is not None:
+        # Keep only the largest connected foreground component so isolated
+        # background fragments (city lights, vending machine edges) vanish.
+        seen = [[False] * cols for _ in range(rows)]
+        best = []
+        for r0 in range(rows):
+            for c0 in range(cols):
+                if seen[r0][c0] or apx[c0, r0] < 90:
+                    continue
+                stack, comp = [(r0, c0)], []
+                seen[r0][c0] = True
+                while stack:
+                    r, c = stack.pop()
+                    comp.append((r, c))
+                    for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        nr, nc = r + dr, c + dc
+                        if 0 <= nr < rows and 0 <= nc < cols and not seen[nr][nc] \
+                                and apx[nc, nr] >= 90:
+                            seen[nr][nc] = True
+                            stack.append((nr, nc))
+                if len(comp) > len(best):
+                    best = comp
+        keep = set(best)
+        for r in range(rows):
+            for c in range(cols):
+                if (r, c) not in keep:
+                    alpha.putpixel((c, r), 0)
+        apx = alpha.load()
     cell = w / cols
     out = []
     for r in range(rows):
