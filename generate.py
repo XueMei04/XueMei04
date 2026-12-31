@@ -152,18 +152,34 @@ def halftone_circles(img_path, x0, y0, w, h, cols=88):
         top = max(0, int((ih - nh) * 0.15))
         img = img.crop((0, top, iw, top + nh))
     rows = int(cols * h / w)
+    # Segment the character so only she is dotted, on the clean card
+    # background (no vending machine / city backdrop). isnet-anime is
+    # built for anime characters; fall back to keeping everything only
+    # if segmentation is unavailable, and say so in the log.
+    alpha = None
+    try:
+        from rembg import new_session, remove
+        cutout = remove(img, session=new_session("isnet-anime"))
+        alpha = cutout.split()[-1].resize((cols, rows), Image.LANCZOS)
+        print("background removed with rembg isnet-anime")
+    except Exception as e:
+        print(f"rembg unavailable ({e}); halftone keeps background", file=sys.stderr)
     small = img.resize((cols, rows), Image.LANCZOS)
     small = ImageEnhance.Color(small).enhance(1.25)
     px = small.load()
+    apx = alpha.load() if alpha is not None else None
     cell = w / cols
     out = []
     for r in range(rows):
         for c in range(cols):
+            a = apx[c, r] if apx is not None else 255
+            if a < 90:  # background: no dot, card background shows through
+                continue
             red, green, blue = px[c, r]
             bright = (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0
-            if bright > 0.965:
+            if bright > 0.985:
                 continue
-            radius = cell * 0.52 * (1.0 - bright ** 1.6) + 0.35
+            radius = (cell * 0.52 * (1.0 - bright ** 1.6) + 0.35) * (0.35 + 0.65 * a / 255.0)
             cx, cy = x0 + (c + 0.5) * cell, y0 + (r + 0.5) * (h / rows)
             out.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{radius:.2f}" '
                        f'fill="rgb({red},{green},{blue})"/>')
