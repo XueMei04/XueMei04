@@ -138,79 +138,51 @@ def uptime(created):
 
 
 def halftone_circles(img_path, x0, y0, w, h, cols=150):
-    """Full character, head to shoes, nothing cropped.
+    """Whole transparent pixel-art figure, fitted inside the panel.
 
-    Segment the whole figure from the full original image, crop to the
-    alpha bounding box (background only, never the character), then fit
-    that box *inside* the panel with padding (contain, not cover).
+    The source (assets/miku-nobg.png) already has its background removed,
+    so its alpha channel is the mask: dots only where alpha is solid,
+    clean light card everywhere else. No rembg, no erosion (that would
+    eat the thin pixel-art outlines). Contain-fit with padding, never
+    cover, so the pointing hand, head and body bottom all stay inside.
     """
-    from PIL import Image, ImageEnhance, ImageFilter
-    img = Image.open(img_path).convert("RGB")
-    alpha = None
-    try:
-        from rembg import new_session, remove
-        cutout = remove(img, session=new_session("isnet-anime"))
-        alpha = cutout.split()[-1]
-        print("background removed with rembg isnet-anime (full figure)")
-    except Exception as e:
-        print(f"rembg unavailable ({e}); halftone keeps background", file=sys.stderr)
-    if alpha is not None:
-        bbox = alpha.point(lambda a: 255 if a >= 150 else 0).getbbox()
-        if bbox:
-            pad = int(0.02 * max(img.size))
-            bbox = (max(0, bbox[0] - pad), max(0, bbox[1] - pad),
-                    min(img.size[0], bbox[2] + pad), min(img.size[1], bbox[3] + pad))
-            img, alpha = img.crop(bbox), alpha.crop(bbox)
-            print(f"character bbox {bbox} of full image; figure kept whole")
+    from PIL import Image, ImageEnhance
+    img = Image.open(img_path).convert("RGBA")
+    alpha = img.split()[-1]
+    bbox = alpha.point(lambda a: 255 if a >= 128 else 0).getbbox()
+    if bbox:
+        pad = int(0.02 * max(img.size))
+        bbox = (max(0, bbox[0] - pad), max(0, bbox[1] - pad),
+                min(img.size[0], bbox[2] + pad), min(img.size[1], bbox[3] + pad))
+        img = img.crop(bbox)
+        print(f"character bbox {bbox}; figure kept whole")
     rows = max(1, round(cols * img.size[1] / img.size[0]))
-    small = img.resize((cols, rows), Image.LANCZOS)
-    small = ImageEnhance.Color(small).enhance(1.35)
-    small = ImageEnhance.Contrast(small).enhance(1.08)
-    small = small.filter(ImageFilter.UnsharpMask(radius=2, percent=80))
-    px = small.load()
-    a_small = alpha.resize((cols, rows), Image.LANCZOS) if alpha is not None else None
-    apx = a_small.load() if a_small is not None else None
-    keep = [[True] * cols for _ in range(rows)]
-    if apx is not None:
-        # Strict threshold + erosion (a dot needs solid neighbours) kills
-        # the pale city-glow fringe above her shoulder without touching
-        # the solid character. Largest component only, as before.
-        solid = [[apx[c, r] >= 180 for c in range(cols)] for r in range(rows)]
-        eroded = [[False] * cols for _ in range(rows)]
-        for r in range(rows):
-            for c in range(cols):
-                if not solid[r][c]:
-                    continue
-                n = sum(1 for dr in (-1, 0, 1) for dc in (-1, 0, 1)
-                        if 0 <= r + dr < rows and 0 <= c + dc < cols
-                        and solid[r + dr][c + dc])
-                eroded[r][c] = n >= 5
-        seen = [[False] * cols for _ in range(rows)]
-        comps = []
-        for r0 in range(rows):
-            for c0 in range(cols):
-                if seen[r0][c0] or not eroded[r0][c0]:
-                    continue
-                stack, comp = [(r0, c0)], []
-                seen[r0][c0] = True
-                while stack:
-                    r, c = stack.pop()
-                    comp.append((r, c))
-                    for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                        nr, nc = r + dr, c + dc
-                        if 0 <= nr < rows and 0 <= nc < cols and not seen[nr][nc] \
-                                and eroded[nr][nc]:
-                            seen[nr][nc] = True
-                            stack.append((nr, nc))
-                comps.append(comp)
-        # Keep every substantial component (shoe/sleeve can disconnect
-        # from the torso under erosion); drop only tiny bg fragments.
-        biggest = max((len(c) for c in comps), default=0)
-        keep = [[False] * cols for _ in range(rows)]
-        for comp in comps:
-            if len(comp) >= max(15, biggest * 0.003):
-                for r, c in comp:
-                    keep[r][c] = True
+    # Premultiply before downscaling so transparent (black) pixels do not
+    # darken edge colours, then un-premultiply. BOX averaging keeps the
+    # pixel-art edges crisp without LANCZOS ringing or blur.
+    px = img.load()
+    premul = Image.new("RGBA", img.size)
+    pp = premul.load()
+    for yy in range(img.size[1]):
+        for xx in range(img.size[0]):
+            r, g, b, a = px[xx, yy]
+            pp[xx, yy] = (r * a // 255, g * a // 255, b * a // 255, a)
+    small = premul.resize((cols, rows), Image.BOX)
+    sp = small.load()
+    rgb = Image.new("RGB", (cols, rows))
+    rp = rgb.load()
+    alphas = [[0] * cols for _ in range(rows)]
+    for r in range(rows):
+        for c in range(cols):
+            pr, pg, pb, a = sp[c, r]
+            alphas[r][c] = a
+            if a > 0:
+                rp[c, r] = (min(255, pr * 255 // a),
+                            min(255, pg * 255 // a),
+                            min(255, pb * 255 // a))
+    rgb = ImageEnhance.Color(rgb).enhance(1.15)
+    rgb = ImageEnhance.Contrast(rgb).enhance(1.03)
+    px = rgb.load()
     # contain-fit inside panel with breathing room
     cell = min(w / cols, h / rows)
     ox = x0 + (w - cell * cols) / 2
@@ -218,18 +190,18 @@ def halftone_circles(img_path, x0, y0, w, h, cols=150):
     out = []
     for r in range(rows):
         for c in range(cols):
-            if not keep[r][c]:
+            if alphas[r][c] < 140:
                 continue
             red, green, blue = px[c, r]
             bright = (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0
-            if bright > 0.99:
-                continue
-            radius = cell * 0.52 * (1.0 - bright ** 1.5) + 0.30
+            # Generous minimum radius: pale skin / white pixel areas must
+            # still read as solid dots on the light card, not vanish.
+            radius = cell * (0.34 + 0.18 * (1.0 - bright))
             cx, cy = ox + (c + 0.5) * cell, oy + (r + 0.5) * cell
             out.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{radius:.2f}" '
                        f'fill="rgb({red},{green},{blue})"/>')
     print(f"halftone: {cols}x{rows} grid, {len(out)} dots, cell {cell:.2f}px")
-    return "\n".join(out)
+    return chr(10).join(out)
 
 
 def render_card(stats):
@@ -270,7 +242,7 @@ def render_card(stats):
         text.append(f'<rect x="{sx}" y="{y + 6}" width="44" height="20" rx="6" fill="{color}"/>')
         sx += 52
     text.append(f'<text x="{tx}" y="{y + 62}" class="prompt">{LOGIN}@github:~$</text>')
-    circles = halftone_circles(os.path.join(ROOT, "assets", "hero-full.jpg"),
+    circles = halftone_circles(os.path.join(ROOT, "assets", "miku-nobg.png"),
                                36, 88, 424, 552)
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">
 <style>
