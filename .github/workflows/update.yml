@@ -26,7 +26,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.u2net
-          key: rembg-isnet-anime-v1
+          key: rembg-models-v2
       - name: Install Pillow and rembg
         run: pip install Pillow "rembg[cpu]"
       - name: Generate cards from real GitHub data

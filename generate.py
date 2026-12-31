@@ -158,10 +158,14 @@ def halftone_circles(img_path, x0, y0, w, h, cols=88):
     # if segmentation is unavailable, and say so in the log.
     alpha = None
     try:
+        from PIL import ImageChops
         from rembg import new_session, remove
-        cutout = remove(img, session=new_session("isnet-anime"))
-        alpha = cutout.split()[-1].resize((cols, rows), Image.LANCZOS)
-        print("background removed with rembg isnet-anime")
+        a1 = remove(img, session=new_session("isnet-anime")).split()[-1]
+        a2 = remove(img, session=new_session("u2net_human_seg")).split()[-1]
+        # Intersect both masks: tighter cut, drops city-light fragments
+        # that either model alone mistakes for part of the character.
+        alpha = ImageChops.darker(a1, a2).resize((cols, rows), Image.LANCZOS)
+        print("background removed with rembg isnet-anime + u2net_human_seg")
     except Exception as e:
         print(f"rembg unavailable ({e}); halftone keeps background", file=sys.stderr)
     small = img.resize((cols, rows), Image.LANCZOS)
